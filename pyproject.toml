@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "movie-rec"
+version = "0.1.0"
+description = "MovieLens recommendations via low-rank projections"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "certifi>=2023.7.22"]
+
+[project.scripts]
+movie-rec = "movie_rec.__main__:main"
+
+[tool.setuptools]
+packages = ["movie_rec"]
+
+[tool.ruff]
+line-length = 96
