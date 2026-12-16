@@ -68,25 +68,165 @@ With the default snapshot the three animation picks are *Shrek*, *Monsters, Inc.
 
 ## How the projection works
 
-1. **Encode preferences.** For an observed rating $r$, set $f(r)=\max(r-2.5,-1)$. Missing entries contribute zero. A 2.5-star rating is neutral and still marks a film as seen. Divide each user row $x$ by $\sqrt{\max(1,\lVert x\rVert_2)}$ to temper the influence of prolific reviewers.
-2. **Learn the subspace.** Approximate the resulting matrix by $X \approx U_k\Sigma_k V_k^\top$. The implementation diagonalizes $XX^\top$, a 610 × 610 matrix, and retains up to $k$ nonzero directions. For this snapshot the dense float32 ratings matrix takes 22.7 MiB.
-3. **Shrink noisy directions.** Set $\lambda = \text{ridge}\cdot \sigma_1^2$ where $\sigma_1$ is the largest singular value. Store only the movie factors
+How can rating *The Matrix* give *Inception* a score? **Collaborative filtering** learns patterns from people who rated some of the same movies. Your input is sparse, with only a few nonzero entries. The model uses 48 learned patterns to turn those entries into scores across 9,742 movies.
+
+### From stars to a preference matrix
+
+The MovieLens ratings matrix $R$ has 610 user rows and 9,742 movie columns. Encode each observed rating as $f(r)=\max(r-2.5,-1)$ and fill missing entries with zero. A five-star rating contributes $2.5$. The floor of $-1$ limits the influence of dislikes. A 2.5-star rating contributes zero but still marks the movie as seen.
+
+To reduce the influence of prolific reviewers, divide each encoded user row $a_u$ by the square root of its length when that length exceeds one.
 
 $$
-B = X^\top U_k (\Sigma_k^2 + \lambda I)^{-1/2}.
+X_{u,:}=\frac{a_u}{\sqrt{\max(1,\lVert a_u\rVert_2)}}.
 $$
 
-4. **Project a new profile.** For each rated movie $i$ with a nonzero factor row, set $q_i=f(r_i)/\lVert B_i\rVert_2$. This scales each rated movie to unit length before applying its preference weight. Compute the profile $p$ and score vector $s$.
+Since missing entries count as zeros in the training loss, the model learns both which movies people rated and how they rated them.
+
+### Learning a low-dimensional subspace
+
+The thin singular value decomposition (SVD) pairs orthonormal user directions in $U$ with orthonormal movie directions in $V$. The diagonal entries of $\Sigma$ are the singular values, which measure the strength of each shared pattern.
 
 $$
-p = B^\top q,\qquad s = Bp.
+X=U\Sigma V^\top,\qquad \sigma_1\geq\sigma_2\geq\cdots\geq 0.
 $$
 
-With `--ridge 0`, $BB^\top = V_k V_k^\top$ is an orthogonal projector. With positive ridge, each retained direction is weighted by $\sigma_j^2/(\sigma_j^2+\lambda)$. Scoring uses only the rated rows to form $p$ and one matrix-vector product to score the catalog. The full movie-by-movie matrix is never built.
+Keeping the top $k$ directions gives the truncated SVD $X_k=U_k\Sigma_k V_k^\top$. By the **Eckart–Young–Mirsky theorem**, this minimizes the squared Frobenius error $\lVert X-A\rVert_F^2=\sum_{u,i}(X_{ui}-A_{ui})^2$ over all matrices of rank at most $k$. The discarded singular values tell us exactly how much error remains.
 
-5. **Rank unseen films.** Omit rated films and those with no learned signal, apply any genre filter, and keep the highest scores. For a candidate $j$, the explanation identifies the positively rated film $i$ with the largest positive contribution $q_i B_i B_j^\top$. The separate `similar` command uses cosine similarity multiplied by $L/(L+5)$, where $L$ is the candidate's number of likes, to discount weakly supported matches.
+$$
+\min_{\operatorname{rank}(A)\leq k}\lVert X-A\rVert_F^2
+=\lVert X-X_k\rVert_F^2
+=\sum_{j>k}\sigma_j^2.
+$$
 
-The implementation is in [model.py](movie_rec/model.py). The [tests](tests/test_model.py) compare its projection to a direct SVD and check idempotence when ridge is zero.
+Training diagonalizes the $610\times610$ user Gram matrix $XX^\top=U\Sigma^2U^\top$. It shares its nonzero eigenvalues with the much larger $9{,}742\times9{,}742$ movie matrix $X^\top X$. The code discards numerically zero directions and recovers the retained movie directions via $X^\top U_k=V_k\Sigma_k$. The dense `float32` ratings matrix takes 22.7 MiB.
+
+### What gets projected?
+
+With the default $k=48$, the columns $v_1,\ldots,v_k$ of $V_k$ span a 48-dimensional subspace $\mathcal S\subseteq\mathbb R^{9742}$. These **latent factors** are generally dense. Each describes a pattern across many movies, learned from ratings alone without genre labels.
+
+With `--ridge 0`, the model takes a sparse vector of movie weights $q$ and finds the closest vector in $\mathcal S$. First $V_k^\top q$ gives the coordinates of your profile. Then $V_k$ maps those coordinates back to one score per movie.
+
+$$
+P=V_kV_k^\top,\qquad
+Pq=\sum_{j=1}^k\langle q,v_j\rangle v_j
+=\underset{z\in\mathcal S}{\arg\min}\,\lVert q-z\rVert_2^2.
+$$
+
+This **orthogonal projector** has rank $k$, is symmetric ($P^\top=P$) and is idempotent ($P^2=P$). Applying it again leaves the scores unchanged. It also links training to scoring through $XP=X_k$.
+
+**Sparsity** limits the number of nonzero entries. The closest vector satisfying $\lVert z\rVert_0\leq m$ keeps only the $m$ largest entries of $q$ by magnitude, leaving every unrated movie at zero. **Low rank** limits the number of independent patterns. Even one pattern can give nonzero scores to many unrated movies.
+
+### A four-movie example
+
+Take *The Matrix*, *Inception*, *Frozen* and *Aladdin*, in that order. To isolate the projection step, use zero ridge and start directly with illustrative movie weights $q=(2,0,0,0)^\top$. Suppose the model learned two orthonormal patterns, each pairing two films.
+
+$$
+v_1=\frac{1}{\sqrt{2}}(1,1,0,0)^\top,\qquad
+v_2=\frac{1}{\sqrt{2}}(0,0,1,1)^\top.
+$$
+
+The coordinates are $V_2^\top q=(\sqrt{2},0)^\top$. The rank-two projector averages each pair.
+
+$$
+P=V_2V_2^\top=\frac12
+\begin{bmatrix}
+1&1&0&0\\
+1&1&0&0\\
+0&0&1&1\\
+0&0&1&1
+\end{bmatrix},
+\qquad
+Pq=\begin{bmatrix}1\\1\\0\\0\end{bmatrix}.
+$$
+
+| Movie | Input weight | Score |
+| --- | ---: | ---: |
+| The Matrix | 2 | 1 |
+| Inception | 0 | **1** |
+| Frozen | 0 | 0 |
+| Aladdin | 0 | 0 |
+
+*The Matrix* is already seen, so *Inception* ranks first among the unseen films. Its entire score came from the shared first pattern.
+
+### How ridge changes the projection
+
+An orthogonal projector keeps every retained coordinate at full strength. The default `--ridge 0.2` uses **spectral shrinkage** to give weaker patterns less influence. Set $\lambda=\text{ridge}\cdot\sigma_1^2$ and weight each direction by $w_j$.
+
+$$
+w_j=\frac{\sigma_j^2}{\sigma_j^2+\lambda},\qquad
+W=V_k\operatorname{diag}(w_1,\ldots,w_k)V_k^\top.
+$$
+
+At the default setting, the strongest pattern keeps 83.3% of its amplitude. A pattern with one fifth the singular value keeps only 16.7%. This illustrates the **bias–variance tradeoff**. Shrinking the coordinates introduces bias but can reduce sensitivity to noise.
+
+Like $P$, the matrix $W$ is symmetric, positive semidefinite and has range $\mathcal S$. With positive ridge, $0<w_j<1$, so $W^2\ne W$. Each application shrinks the coordinates again. This loss of idempotence is why the default model is no longer an orthogonal projection.
+
+The same $W$ solves a **reduced-rank ridge regression** problem. The model predicts each training row from itself, so it also acts as a regularized linear autoencoder. The first term measures reconstruction error and the second penalizes large weights.
+
+$$
+\min_{\operatorname{rank}(M)\leq k}
+\left(\lVert X-XM\rVert_F^2+\lambda\lVert M\rVert_F^2\right).
+$$
+
+<details>
+<summary>Deriving the weights and the choice of directions</summary>
+
+For a single singular direction, the loss is $\ell(w)=\sigma_j^2(1-w)^2+\lambda w^2$. Setting its derivative to zero gives
+
+$$
+-2\sigma_j^2(1-w)+2\lambda w=0
+\quad\Longrightarrow\quad
+w=\frac{\sigma_j^2}{\sigma_j^2+\lambda}.
+$$
+
+Why keep the top $k$ directions? For $\lambda>0$, let $G=X^\top X$ and $H=G+\lambda I$. Completing the square gives the same loss up to an additive constant.
+
+$$
+\left\lVert H^{1/2}M-H^{-1/2}G\right\rVert_F^2.
+$$
+
+Multiplying by $H^{1/2}$ preserves rank. The target $H^{-1/2}G$ has nonzero singular values $\sigma_j^2/\sqrt{\sigma_j^2+\lambda}$, which increase with $\sigma_j$. By Eckart–Young–Mirsky, keeping the first $k$ gives the best approximation. Multiplying back by $H^{-1/2}$ yields $W$. For $\lambda=0$, the result follows directly from $XP=X_k$.
+
+</details>
+
+### Scoring unseen movies
+
+The model stores one $k$-dimensional vector $b_i$ per movie as row $b_i^\top$ of the factor matrix $B$. Splitting each weight across two factors gives
+
+$$
+B=X^\top U_k(\Sigma_k^2+\lambda I)^{-1/2}
+=V_k\operatorname{diag}(\sqrt{w_1},\ldots,\sqrt{w_k}),
+\qquad BB^\top=W.
+$$
+
+For each rated movie with a nonzero factor vector, set $q_i=f(r_i)/\lVert b_i\rVert_2$. All other entries are zero. This normalizes each rated movie's vector to unit length. Likes pull the profile $p$ toward a movie's direction and dislikes push it away. The model builds $p$ using only the rated rows, then scores the catalog with one matrix-vector product.
+
+$$
+p=B^\top q=\sum_{i:\,q_i\ne 0} f(r_i)\frac{b_i}{\lVert b_i\rVert_2},
+\qquad
+s=Bp=B(B^\top q)=Wq.
+$$
+
+The computation goes from 9,742 entries to 48 coordinates and back without building the movie-by-movie matrix. A candidate's score depends on the length of its vector and its angle $\theta$ with the profile. Scores measure relative affinity within a query and have no direct interpretation as star ratings or probabilities.
+
+$$
+s_j=b_j^\top p=\lVert b_j\rVert_2\lVert p\rVert_2\cos\theta
+=\sum_i q_i\,b_j^\top b_i.
+$$
+
+Each term is one rating's contribution. Here are the scores for the [one-shot example](#one-shot-example), rounded to four decimal places.
+
+| Candidate | The Matrix (5 stars) | Inception (5 stars) | Aladdin (1 star) | Score |
+| --- | ---: | ---: | ---: | ---: |
+| Interstellar | 0.1025 | 0.2188 | 0.0047 | **0.3260** |
+| WALL·E | 0.1347 | 0.1897 | −0.0150 | **0.3094** |
+| Iron Man | 0.1225 | 0.1532 | −0.0070 | **0.2687** |
+
+The explanation names *Inception* for all three picks because it made the largest positive contribution among the liked films. The low rating for *Aladdin* slightly raises the score for *Interstellar* because both the rating weight and the dot product are negative.
+
+The model excludes rated titles and movies with no learned signal, applies any genre filter and returns the highest scores. With no usable positive rating or a zero profile, it falls back to popularity. The separate `similar` command uses cosine similarity multiplied by $L/(L+5)$, where $L$ is the candidate's number of likes, to discount weakly supported matches.
+
+See [model.py](movie_rec/model.py) for the implementation and [the projection tests](tests/test_model.py) for comparisons with a direct SVD and an idempotence check at zero ridge. The [evaluation on new users](#evaluation-on-new-users) measures ranking quality separately from reconstruction error.
 
 ## Evaluation on new users
 
