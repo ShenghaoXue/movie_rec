@@ -98,7 +98,9 @@ $$
 =\sum_{j>k}\sigma_j^2.
 $$
 
-Training diagonalizes the $610\times610$ user Gram matrix $XX^\top=U\Sigma^2U^\top$. It shares its nonzero eigenvalues with the much larger $9{,}742\times9{,}742$ movie matrix $X^\top X$. The code discards numerically zero directions and recovers the retained movie directions via $X^\top U_k=V_k\Sigma_k$. The dense `float32` ratings matrix takes 22.7 MiB.
+Training diagonalizes the smaller of two Gram matrices. Both have the same nonzero eigenvalues $\sigma_j^2$. On MovieLens the $610\times610$ user matrix $XX^\top=U\Sigma^2U^\top$ is smaller, so the code recovers movie directions via $X^\top U_k=V_k\Sigma_k$. With at least as many users as movies it obtains $V_k$ directly from $X^\top X=V\Sigma^2V^\top$.
+
+The dense `float32` MovieLens ratings matrix takes 22.7 MiB. If the smallest requested eigenvalue is close enough to zero that rounding in the dot products could affect the rank, training recomputes those products in `float64`. Both paths discard numerically zero directions before scaling the factors. This prevents roundoff from turning repeated rating patterns into extra factors.
 
 ### What gets projected?
 
@@ -226,7 +228,7 @@ The explanation names *Inception* for all three picks because it made the larges
 
 The model excludes rated titles and movies with no learned signal, applies any genre filter and returns the highest scores. With no usable positive rating or a zero profile, it falls back to popularity. The separate `similar` command uses cosine similarity multiplied by $L/(L+5)$, where $L$ is the candidate's number of likes, to discount weakly supported matches.
 
-See [model.py](movie_rec/model.py) for the implementation and [the projection tests](tests/test_model.py) for comparisons with a direct SVD and an idempotence check at zero ridge. The [evaluation on new users](#evaluation-on-new-users) measures ranking quality separately from reconstruction error.
+The [projection tests](tests/test_model.py) compare both paths in [the model](movie_rec/model.py) with a direct SVD. They check the optimal reconstruction error at zero ridge and verify that positive ridge breaks idempotence. The [evaluation on new users](#evaluation-on-new-users) measures ranking quality separately from reconstruction error.
 
 ## Evaluation on new users
 

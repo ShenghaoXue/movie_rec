@@ -1,28 +1,17 @@
 """Compare full-catalog rankings for users withheld from training."""
 
-from dataclasses import dataclass
+from dataclasses import make_dataclass
+from functools import partial
 
 import numpy as np
 
 from .data import Dataset
-from .model import DEFAULT_RANK, DEFAULT_RIDGE, Recommendation, Recommender
+from .model import Recommender
 
-
-@dataclass(frozen=True)
-class Metrics:
-    precision: float
-    recall: float
-    ndcg: float
-    hit_rate: float
-
-
-@dataclass(frozen=True)
-class Evaluation:
-    train_users: int
-    held_out: int
-    evaluated: int
-    popularity: Metrics
-    projection: Metrics
+_row = partial(make_dataclass, frozen=True, namespace={"__module__": __name__})
+Metrics = _row("Metrics", [(key, float) for key in ("precision", "recall", "ndcg", "hit_rate")])
+_counts = [(name, int) for name in ("train_users", "held_out", "evaluated")]
+Evaluation = _row("Evaluation", [*_counts, ("popularity", Metrics), ("projection", Metrics)])
 
 
 def _split(rows: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -31,54 +20,36 @@ def _split(rows: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
     return shuffled[size:], shuffled[:size]
 
 
-def _metrics(picks: list[Recommendation], truth: set[int], k: int) -> np.ndarray:
+def _metrics(picks, truth, k):
     hits = np.array([pick.movie.id in truth for pick in picks[:k]])
-    discount = 1 / np.log2(np.arange(k) + 2)
-    ideal = discount[: min(k, len(truth))].sum()
-    dcg = hits @ discount[: len(hits)]
-    return np.array([hits.sum() / k, hits.sum() / len(truth), dcg / ideal, hits.any()])
+    discount = 1 / np.log2(np.arange(min(k, max(len(hits), len(truth)))) + 2)
+    ndcg = hits @ discount[: len(hits)] / discount[: len(truth)].sum()
+    count = hits.sum()
+    return np.array([count / k, count / len(truth), ndcg, count > 0])
 
 
-def evaluate(
-    data: Dataset,
-    *,
-    rank: int = DEFAULT_RANK,
-    ridge: float = DEFAULT_RIDGE,
-    k: int = 10,
-    known: int = 5,
-    seed: int = 42,
-    validation: bool = False,
-) -> Evaluation:
-    """Reveal a random profile per new user. Score against all remaining likes."""
+def evaluate(data: Dataset, *, k=10, known=5, seed=42, validation=False, **fit) -> Evaluation:
+    """Pass rank and ridge to Recommender.fit, then score new users' hidden likes."""
     if k < 1 or known < 1:
         raise ValueError("Both k and the number of known ratings must be positive")
     train, held = _split(np.arange(len(data.user_ids)), seed)
-    if validation:
-        # Keep the original test users completely out of hyperparameter selection.
+    if validation:  # Split only the development users, leaving the test set untouched.
         train, held = _split(train, seed + 1)
-    model = Recommender.fit(
-        Dataset(data.movies, data.user_ids[train], data.ratings[train]), rank, ridge
-    )
+    training = Dataset(data.movies, data.user_ids[train], data.ratings[train])
+    model = Recommender.fit(training, **fit)
+    methods = model.popular, model.recommend
     rng = np.random.default_rng(seed)
-    popularity, projection = [], []
-    for row in data.ratings[held]:
+    scores = []
+    for row in (data.ratings[i] for i in held):
         rated = np.flatnonzero(row)
         if len(rated) <= known:
             continue
         sample = rng.choice(rated, size=known, replace=False)
         profile = {data.movies[i].id: float(row[i]) for i in sample}
         truth = {data.movies[i].id for i in np.flatnonzero(row >= 4)} - profile.keys()
-        if not truth:
-            continue
-        popularity.append(_metrics(model.popular(profile, k), truth, k))
-        projection.append(_metrics(model.recommend(profile, k), truth, k))
-
-    if not projection:
+        if truth:
+            scores.append([_metrics(rank_fn(profile, k), truth, k) for rank_fn in methods])
+    if not scores:
         raise ValueError("No users with held-out likes. Try a smaller --known value.")
-    return Evaluation(
-        len(train),
-        len(held),
-        len(projection),
-        Metrics(*np.mean(popularity, axis=0).tolist()),
-        Metrics(*np.mean(projection, axis=0).tolist()),
-    )
+    means = [Metrics(*row) for row in np.mean(scores, axis=0).tolist()]
+    return Evaluation(len(train), len(held), len(scores), *means)
