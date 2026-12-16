@@ -93,7 +93,7 @@ $$
 Keeping the top $k$ directions gives the truncated SVD $X_k=U_k\Sigma_k V_k^\top$. By the **Eckart–Young–Mirsky theorem**, this minimizes the squared Frobenius error $\lVert X-A\rVert_F^2=\sum_{u,i}(X_{ui}-A_{ui})^2$ over all matrices of rank at most $k$. The discarded singular values tell us exactly how much error remains.
 
 $$
-\min_{\operatorname{rank}(A)\leq k}\lVert X-A\rVert_F^2
+\min_{\mathrm{rank}(A)\leq k}\lVert X-A\rVert_F^2
 =\lVert X-X_k\rVert_F^2
 =\sum_{j>k}\sigma_j^2.
 $$
@@ -153,7 +153,7 @@ An orthogonal projector keeps every retained coordinate at full strength. The de
 
 $$
 w_j=\frac{\sigma_j^2}{\sigma_j^2+\lambda},\qquad
-W=V_k\operatorname{diag}(w_1,\ldots,w_k)V_k^\top.
+W=V_k\thinspace\mathrm{diag}(w_1,\ldots,w_k)V_k^\top.
 $$
 
 At the default setting, the strongest pattern keeps 83.3% of its amplitude. A pattern with one fifth the singular value keeps only 16.7%. This illustrates the **bias–variance tradeoff**. Shrinking the coordinates introduces bias but can reduce sensitivity to noise.
@@ -163,7 +163,7 @@ Like $P$, the matrix $W$ is symmetric, positive semidefinite and has range $\mat
 The same $W$ solves a **reduced-rank ridge regression** problem. The model predicts each training row from itself, so it also acts as a regularized linear autoencoder. The first term measures reconstruction error and the second penalizes large weights.
 
 $$
-\min_{\operatorname{rank}(M)\leq k}
+\min_{\mathrm{rank}(M)\leq k}
 \left(\lVert X-XM\rVert_F^2+\lambda\lVert M\rVert_F^2\right).
 $$
 
@@ -188,7 +188,7 @@ The model stores one $k$-dimensional vector $b_i$ per movie as row $b_i^\top$ of
 
 $$
 B=X^\top U_k(\Sigma_k^2+\lambda I)^{-1/2}
-=V_k\operatorname{diag}(\sqrt{w_1},\ldots,\sqrt{w_k}),
+=V_k\thinspace\mathrm{diag}(\sqrt{w_1},\ldots,\sqrt{w_k}),
 \qquad BB^\top=W.
 $$
 
