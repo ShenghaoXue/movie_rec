@@ -111,7 +111,7 @@ With `--ridge 0`, the model takes a sparse vector of movie weights $q$ and finds
 $$
 P=V_kV_k^\top,\qquad
 Pq=\sum_{j=1}^k\langle q,v_j\rangle v_j
-=\underset{z\in\mathcal S}{\arg\min}\,\lVert q-z\rVert_2^2.
+=\underset{z\in\mathcal S}{\arg\min}\thinspace\lVert q-z\rVert_2^2.
 $$
 
 This **orthogonal projector** has rank $k$, is symmetric ($P^\top=P$) and is idempotent ($P^2=P$). Applying it again leaves the scores unchanged. It also links training to scoring through $XP=X_k$.
@@ -129,17 +129,14 @@ $$
 
 The coordinates are $V_2^\top q=(\sqrt{2},0)^\top$. The rank-two projector averages each pair.
 
-$$
-P=V_2V_2^\top=\frac12
+```math
+P=V_2V_2^\top=\frac{1}{2}
 \begin{bmatrix}
-1&1&0&0\\
-1&1&0&0\\
-0&0&1&1\\
-0&0&1&1
+1 & 1 & 0 & 0 \\ 1 & 1 & 0 & 0 \\ 0 & 0 & 1 & 1 \\ 0 & 0 & 1 & 1
 \end{bmatrix},
 \qquad
-Pq=\begin{bmatrix}1\\1\\0\\0\end{bmatrix}.
-$$
+Pq=\begin{bmatrix}1 \\ 1 \\ 0 \\ 0\end{bmatrix}.
+```
 
 | Movie | Input weight | Score |
 | --- | ---: | ---: |
@@ -161,7 +158,7 @@ $$
 
 At the default setting, the strongest pattern keeps 83.3% of its amplitude. A pattern with one fifth the singular value keeps only 16.7%. This illustrates the **bias–variance tradeoff**. Shrinking the coordinates introduces bias but can reduce sensitivity to noise.
 
-Like $P$, the matrix $W$ is symmetric, positive semidefinite and has range $\mathcal S$. With positive ridge, $0<w_j<1$, so $W^2\ne W$. Each application shrinks the coordinates again. This loss of idempotence is why the default model is no longer an orthogonal projection.
+Like $P$, the matrix $W$ is symmetric, positive semidefinite and has range $\mathcal S$. With positive ridge, $0 \lt w_j \lt 1$, so $W^2\ne W$. Each application shrinks the coordinates again. This loss of idempotence is why the default model is no longer an orthogonal projection.
 
 The same $W$ solves a **reduced-rank ridge regression** problem. The model predicts each training row from itself, so it also acts as a regularized linear autoencoder. The first term measures reconstruction error and the second penalizes large weights.
 
@@ -175,17 +172,11 @@ $$
 
 For a single singular direction, the loss is $\ell(w)=\sigma_j^2(1-w)^2+\lambda w^2$. Setting its derivative to zero gives
 
-$$
--2\sigma_j^2(1-w)+2\lambda w=0
-\quad\Longrightarrow\quad
-w=\frac{\sigma_j^2}{\sigma_j^2+\lambda}.
-$$
+$\displaystyle -2\sigma_j^2(1-w)+2\lambda w=0 \quad\Longrightarrow\quad w=\frac{\sigma_j^2}{\sigma_j^2+\lambda}.$
 
-Why keep the top $k$ directions? For $\lambda>0$, let $G=X^\top X$ and $H=G+\lambda I$. Completing the square gives the same loss up to an additive constant.
+Why keep the top $k$ directions? For $\lambda \gt 0$, let $G=X^\top X$ and $H=G+\lambda I$. Completing the square gives the same loss up to an additive constant.
 
-$$
-\left\lVert H^{1/2}M-H^{-1/2}G\right\rVert_F^2.
-$$
+$\displaystyle \left\lVert H^{1/2}M-H^{-1/2}G\right\rVert_F^2.$
 
 Multiplying by $H^{1/2}$ preserves rank. The target $H^{-1/2}G$ has nonzero singular values $\sigma_j^2/\sqrt{\sigma_j^2+\lambda}$, which increase with $\sigma_j$. By Eckart–Young–Mirsky, keeping the first $k$ gives the best approximation. Multiplying back by $H^{-1/2}$ yields $W$. For $\lambda=0$, the result follows directly from $XP=X_k$.
 
@@ -204,7 +195,7 @@ $$
 For each rated movie with a nonzero factor vector, set $q_i=f(r_i)/\lVert b_i\rVert_2$. All other entries are zero. This normalizes each rated movie's vector to unit length. Likes pull the profile $p$ toward a movie's direction and dislikes push it away. The model builds $p$ using only the rated rows, then scores the catalog with one matrix-vector product.
 
 $$
-p=B^\top q=\sum_{i:\,q_i\ne 0} f(r_i)\frac{b_i}{\lVert b_i\rVert_2},
+p=B^\top q=\sum_{i:\thinspace q_i\ne 0} f(r_i)\frac{b_i}{\lVert b_i\rVert_2},
 \qquad
 s=Bp=B(B^\top q)=Wq.
 $$
@@ -213,7 +204,7 @@ The computation goes from 9,742 entries to 48 coordinates and back without build
 
 $$
 s_j=b_j^\top p=\lVert b_j\rVert_2\lVert p\rVert_2\cos\theta
-=\sum_i q_i\,b_j^\top b_i.
+=\sum_i q_i\thinspace b_j^\top b_i.
 $$
 
 Each term is one rating's contribution. Here are the scores for the [one-shot example](#one-shot-example), rounded to four decimal places.
