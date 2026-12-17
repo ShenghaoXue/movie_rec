@@ -6,7 +6,7 @@ The default model, popularity counts and title catalog occupy **1.61 MiB** on di
 
 ## Try it
 
-Use Python 3.10 or newer. On macOS or Linux, clone the project and start an interactive session.
+Use Python 3.10 or newer. On macOS or Linux, install the package from the project directory.
 
 ```bash
 git clone https://github.com/ShenghaoXue/movie_rec.git
@@ -14,14 +14,23 @@ cd movie_rec
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-movie-rec recommend -i -k 5
 ```
 
-At the prompt, type `matrix` to search, then `The Matrix=5` or `2571=5` to rate it. Try `Inception=4.5` next. The list refreshes after each rating. Entering the same movie again changes its rating. Press Enter on an empty line to finish. Your ratings stay in memory for that session.
-
-The first query downloads a 978 KB ZIP from GroupLens, verifies its SHA-256 checksum, and trains the model. Subsequent queries reuse `data/model.npz`. With the dependencies installed, `python -m movie_rec` also works in place of `movie-rec`.
+Start with `movie-rec recommend -i` in your shell or `import movie_rec as movies` in Python. Both interfaces share the same cache. The first query downloads a 978 KB ZIP from GroupLens, verifies its SHA-256 checksum, and trains the model. Subsequent queries reuse `data/model.npz`.
 
 ### One-shot example
+
+In Python, pass a dictionary of movie titles or IDs and star ratings.
+
+```python
+import movie_rec as movies
+
+ratings = {"The Matrix": 5, "Inception": 5, "Aladdin": 1}
+picks = movies.recommend(ratings, genre="Sci-Fi", k=3)
+print(picks)
+```
+
+The equivalent shell command gives the same three picks.
 
 ```bash
 movie-rec recommend --rate "The Matrix=5" --rate "Inception=5" \
@@ -34,20 +43,92 @@ movie-rec recommend --rate "The Matrix=5" --rate "Inception=5" \
  3. Iron Man (2008)  [59315]  ·  because you liked Inception (2010)
 ```
 
-Ratings range from 0.5 to 5 in half-star steps. Titles can include a year. Use the movie ID for ambiguous names or the full title with year for numeric titles. With no usable positive ratings, the model shows popular movies. It always excludes titles you rated.
-
-| Goal | Command |
-| --- | --- |
-| Find titles, IDs and genres | `movie-rec search "toy story"` |
-| See films with similar audiences | `movie-rec similar "The Godfather" -k 5` |
-| Start with a MovieLens user's history | `movie-rec recommend --user 1 --genre Comedy` |
-| Verify the dataset only | `movie-rec download` |
-| Rebuild the default model | `movie-rec train --rank 48 --ridge 0.2` |
-| Try an orthogonal projection in a separate cache | `movie-rec --data-dir data/plain train --rank 32 --ridge 0` |
-
-The cache is relative to the current working directory. Pass `--data-dir PATH` before any command to use a different location. The model file contains movie factors, titles, genres, IDs and like counts. Only training, evaluation and `--user` need the ratings archive.
+Ratings range from 0.5 to 5 in half-star steps. Use the year or movie ID to distinguish titles with the same name. A number on its own is a movie ID, so include the year for a numeric title like `2012 (2009)`. With no usable positive ratings, the model shows popular movies. It always excludes titles you rated.
 
 ## Python API
+
+Use the package functions for independent queries. At the Python prompt, results display one movie per line. In scripts, use `print()` or iterate over the returned list.
+
+```pycon
+>>> import movie_rec as movies
+>>> matches = movies.search("matrix", k=2)
+>>> matches
+  2571  The Matrix (1999)  ·  Action, Sci-Fi, Thriller
+  6365  The Matrix Reloaded (2003)  ·  Action, Adventure, Sci-Fi, Thriller, IMAX
+>>> movies.similar(matches[0], k=2)
+ 1. Fight Club (1999)  [2959]
+ 2. Saving Private Ryan (1998)  [2028]
+```
+
+`search` returns `Movie` objects with `.title`, `.id` and `.genres`. You can use a search result, its title or its ID in `similar` and `recommend`. Both return `Recommendation` objects with `.movie`, `.score` and an optional `.because` movie. Scores measure relative affinity within a query. The popularity fallback uses counts of ratings of at least four stars.
+
+### Keep a profile in memory
+
+A `Session` loads the model once. Each `rate` call updates your profile and returns new picks. Start with five stars for *Spirited Away* and 4.5 for *Toy Story*.
+
+```pycon
+>>> import movie_rec as movies
+>>> session = movies.Session()
+>>> matches = session.search("Spirited Away")
+>>> matches
+  5618  Spirited Away (Sen to Chihiro no kamikakushi) (2001)  ·  Adventure, Animation, Fantasy
+>>> picks = session.rate(matches[0], 5, genre="Animation", k=3)
+>>> picks[0].movie.title, round(picks[0].score, 3)
+('WALL·E (2008)', 0.202)
+>>> picks = session.rate("Toy Story", 4.5, genre="Animation", k=3)
+>>> [p.movie.title for p in picks]
+['Finding Nemo (2003)', 'The Incredibles (2004)', 'WALL·E (2008)']
+```
+
+Now lower *Toy Story* to one star. The new rating replaces the old one, and *WALL·E* moves from third place to first.
+
+```pycon
+>>> picks = session.rate("Toy Story", 1, genre="Animation", k=3)
+>>> [p.movie.title for p in picks]
+['WALL·E (2008)', 'My Neighbor Totoro (Tonari no Totoro) (1988)', 'Up (2009)']
+>>> session.ratings
+{5618: 5, 1: 1}
+```
+
+You can reproduce the final ranking from the shell.
+
+```bash
+python3 -m movie_rec recommend --rate "Spirited Away=5" --rate "Toy Story=1" \
+  --genre Animation -k 3
+```
+
+To preview a change without saving it, try `session.recommend({"Toy Story": 4.5}, genre="Animation", k=3)`. Pass `remember=True` to keep a batch of changes in the session. If a query fails, the whole profile stays as it was. The `session.ratings` property returns a copy keyed by movie ID.
+
+Start a fresh `movies.Session()` to reset your ratings or `movies.Session(user=1)` to start from a MovieLens user's history. Ratings you supply take precedence over that history.
+
+## Command line
+
+Run `movie-rec` for examples or `movie-rec recommend --help` for options. You can use `python -m movie_rec` in place of `movie-rec`.
+
+```bash
+movie-rec recommend -i -k 5
+```
+
+At the prompt, type `matrix` to search, then `The Matrix=5` or `2571=5` to rate it. Try `Inception=4.5` next. The list refreshes after each rating. Press Enter on an empty line to finish. Your ratings stay in memory for that session.
+
+| Goal | Shell | Python (`import movie_rec as movies`) |
+| --- | --- | --- |
+| Find titles, IDs and genres | `movie-rec search "toy story"` | `movies.search("toy story")` |
+| See films with similar audiences | `movie-rec similar "The Godfather" -k 5` | `movies.similar("The Godfather", k=5)` |
+| Browse popular movies | `movie-rec recommend --genre Comedy` | `movies.recommend(genre="Comedy")` |
+| Start with a user's history | `movie-rec recommend --user 1` | `movies.recommend(user=1)` |
+
+## Cache and custom training
+
+The cache is relative to the current working directory. Pass `--data-dir PATH` before or after a command, or use `data_dir="PATH"` in Python. The model file contains movie factors, titles, genres, IDs and like counts. A cached model works offline for searches, similar movies and recommendations from your own ratings. Training, evaluation and MovieLens user histories need the ratings archive.
+
+```bash
+movie-rec download
+movie-rec train --rank 48 --ridge 0.2
+movie-rec --data-dir data/plain train --rank 32 --ridge 0
+```
+
+For direct control over training or an existing ID-based workflow, use `Recommender`. You can also access the model already loaded by a session via `session.model`.
 
 ```python
 from movie_rec import Recommender, load_data
@@ -64,7 +145,7 @@ matches = model.search("amelie")
 neighbors = model.similar(model.resolve("Inception").id, k=5)
 ```
 
-With the default snapshot the three animation picks are *Shrek*, *Monsters, Inc.* and *The Incredibles*. Scores measure relative affinity within a query. The popularity fallback uses counts of ratings of at least four stars.
+With the default snapshot the three animation picks are *Shrek*, *Monsters, Inc.* and *The Incredibles*.
 
 ## How the projection works
 

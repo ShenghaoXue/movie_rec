@@ -1,4 +1,4 @@
-"""Train, query and evaluate a low-rank MovieLens recommender."""
+"""Find movies by title or ID and get recommendations from your ratings."""
 
 import argparse
 import sys
@@ -6,65 +6,59 @@ from dataclasses import astuple
 from pathlib import Path
 from zipfile import BadZipFile
 
+from .api import Session
 from .data import download, load_data
 from .evaluate import evaluate
 from .model import DEFAULT_RANK, DEFAULT_RIDGE, Recommender
 
 
 def _show(picks):
-    if not picks:
-        print("No eligible movies left for this selection.")
-    for i, pick in enumerate(picks, 1):
-        note = f"  ·  because you liked {pick.because.title}" if pick.because else ""
-        print(f"{i:2}. {pick.movie.title}  [{pick.movie.id}]{note}")
+    print(picks or "No eligible movies left for this selection.")
 
 
-def _search(model, query, k):
-    lines = [f"{m.id:6}  {m.title}  ·  {', '.join(m.genres)}" for m in model.search(query, k)]
-    print("\n".join(lines) or "No matches. Try a shorter title.")
+def _search(session, query, k):
+    print(session.search(query, k=k) or "No matches. Try a shorter title.")
 
 
-def _recommend(model, data_dir, user, rate, genre, k, interactive):
-    ratings = load_data(data_dir).profile(user) if user is not None else {}
+def _rating(entry: str) -> tuple[str, float]:
+    title, _, stars = entry.rpartition("=")
+    if title.strip():
+        try:
+            return title, float(stars)
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError("Use MOVIE=STARS, e.g. 'Inception=4.5' or '2571=5'.")
 
-    def update(entries):
-        changes = {}
-        for entry in entries:
-            try:
-                title, stars = entry.rsplit("=", 1)
-                rating = float(stars)
-            except ValueError:
-                raise ValueError("Use MOVIE=STARS, for example 'Inception=4.5'") from None
-            changes[model.resolve(title).id] = rating
-        picks = model.recommend(ratings | changes, k, genre)
-        ratings.update(changes)  # Commit only ratings that passed validation.
-        if not ratings:
-            print("Popular movies · Rate a favorite to personalize this list.")
-        _show(picks)
 
-    update(rate)
+def _recommend(session, rate, genre, k, interactive):
+    ratings = {session.resolve(movie).id: stars for movie, stars in rate}
+    picks = session.recommend(ratings, k=k, genre=genre, remember=True)
+    if not session.ratings:
+        print("Popular movies · Rate a favorite to personalize this list.")
+    _show(picks)
     if interactive:
         print("\nSearch by title or enter a rating like The Matrix=5 or 2571=4.5.")
+        print("Use 0.5 to 5 stars in half-star steps. Rate again to change a rating.")
         print("Press Enter to finish. Ratings stay in this session.")
         try:
             while entry := input("\nMovie > ").strip():
                 try:
                     if "=" in entry:
-                        update([entry])
+                        _show(session.rate(*_rating(entry), k=k, genre=genre))
                     else:
-                        _search(model, entry, k)
-                except ValueError as error:
+                        _search(session, entry, k)
+                except (ValueError, argparse.ArgumentTypeError) as error:
                     print(error)
         except (EOFError, KeyboardInterrupt):
             print()
 
 
-def _run(command, data_dir, rank=DEFAULT_RANK, ridge=DEFAULT_RIDGE, **options):
+def _run(command, data_dir=Path("data"), user=None, **options):
     if command == "download":
         print(f"Verified {download(data_dir)}")
         return
     if command == "evaluate":
-        result = evaluate(load_data(data_dir), rank=rank, ridge=ridge, **options)
+        result = evaluate(load_data(data_dir), **options)
         split = "validation" if options["validation"] else "test"
         print(
             f"Trained on {result.train_users} users. Evaluated {result.evaluated} of "
@@ -76,58 +70,118 @@ def _run(command, data_dir, rank=DEFAULT_RANK, ridge=DEFAULT_RIDGE, **options):
         return
 
     path = data_dir / "model.npz"
-    if command != "train" and path.exists():
-        try:
-            model = Recommender.load(path)
-        except (ValueError, KeyError, BadZipFile, EOFError) as exc:
-            raise ValueError(f"Invalid cache {path}. Rebuild with the train command.") from exc
-    else:
-        if command != "train":
-            print("Preparing MovieLens and training the default model…", file=sys.stderr)
-        model = Recommender.fit(load_data(data_dir), rank, ridge)
-        model.save(path)
-
     if command == "train":
+        model = Recommender.fit(load_data(data_dir), **options)
+        model.save(path)
         print(
             f"Saved {len(model.movies):,} movies and {model.factors.shape[1]} factors "
             f"per movie to {path} ({path.stat().st_size / 2**20:.2f} MiB)."
         )
-    elif command == "search":
-        _search(model, **options)
+        return
+
+    if not path.exists():
+        print("Preparing MovieLens and training the default model…", file=sys.stderr)
+    session = Session(data_dir, user=user)
+    if command == "search":
+        _search(session, **options)
     elif command == "similar":
-        movie = model.resolve(options["movie"])
+        movie = session.resolve(options["movie"])
         print(f"Similar to {movie.title}")
-        _show(model.similar(movie.id, options["k"]))
+        _show(session.similar(movie, k=options["k"]))
     else:
-        _recommend(model, data_dir, **options)
+        _recommend(session, **options)
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="movie-rec", description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path("data"), help="cache folder")
-    command = parser.add_subparsers(dest="command", required=True).add_parser
-    command("download", help="download and verify MovieLens Latest Small")
-    train = command("train", help="fit and cache the model")
-    search = command("search", help="find movies and IDs by title")
-    search.add_argument("query")
-    similar = command("similar", help="find movies with similar audiences")
-    similar.add_argument("movie", help="movie ID or title")
-    rec = command("recommend", help="rank movies for a new or existing user")
-    rec.add_argument("--user", type=int, help="start from a MovieLens user's ratings")
-    rec.add_argument("--rate", action="append", default=[], help="MOVIE=STARS (repeatable)")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--data-dir",
+        type=Path,
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help="folder for MovieLens and the model (./data by default)",
+    )
+    parser = argparse.ArgumentParser(
+        prog="movie-rec",
+        description=__doc__,
+        parents=[common],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Try it
+  movie-rec search "matrix"
+  movie-rec similar "The Matrix" -k 5
+  movie-rec recommend --rate "The Matrix=5" --rate "Inception=4.5"
+  movie-rec recommend -i
+
+The first query downloads MovieLens and trains a model. Later queries reuse it.""",
+    )
+    commands = parser.add_subparsers(dest="command", title="commands")
+
+    def command(name, description):
+        return commands.add_parser(
+            name, help=description, description=description, parents=[common]
+        )
+
+    search = command("search", "find movies, IDs and genres by title")
+    search.add_argument("query", help="part of a title, e.g. matrix")
+    similar = command("similar", "find movies with similar audiences")
+    similar.add_argument("movie", help="movie ID or title, e.g. 2571 or 'The Matrix'")
+    rec = command("recommend", "get popular or personalized picks")
+    rec.add_argument(
+        "--user", type=int, metavar="ID", help="start with a MovieLens user's ratings"
+    )
+    rec.add_argument(
+        "--rate",
+        type=_rating,
+        action="append",
+        default=[],
+        metavar="MOVIE=STARS",
+        help="rate a title or ID from 0.5 to 5 in half-star steps, "
+        "e.g. 'The Matrix=5' or '2571=4.5' (repeatable)",
+    )
     rec.add_argument("--genre", help="limit results to a genre, e.g. Sci-Fi")
     rec.add_argument("-i", "--interactive", action="store_true", help="search and rate live")
-    test = command("evaluate", help="compare projection and popularity on new users")
-    test.add_argument("--known", type=int, default=5, help="ratings revealed per user")
-    test.add_argument("--seed", type=int, default=42)
+    command("download", "download and verify MovieLens Latest Small")
+    train = command("train", "train a model and replace the cached copy")
+    test = command("evaluate", "compare projection and popularity on new users")
+    test.add_argument(
+        "--known",
+        type=int,
+        default=5,
+        help="ratings revealed per user (%(default)s by default)",
+    )
+    test.add_argument(
+        "--seed", type=int, default=42, help="random seed (%(default)s by default)"
+    )
     test.add_argument("--validation", action="store_true", help="keep test users untouched")
     for sub in (search, similar, rec, test):
-        sub.add_argument("-k", "--top", dest="k", type=int, default=10, help="result count")
+        sub.add_argument(
+            "-k",
+            "--top",
+            dest="k",
+            type=int,
+            default=10,
+            metavar="N",
+            help="number of results (%(default)s by default)",
+        )
     for sub in (train, test):
-        sub.add_argument("--rank", type=int, default=argparse.SUPPRESS, help="max dimensions")
-        sub.add_argument("--ridge", type=float, default=argparse.SUPPRESS, help="shrinkage")
+        sub.add_argument(
+            "--rank",
+            type=int,
+            default=DEFAULT_RANK,
+            help="maximum factors per movie (%(default)s by default)",
+        )
+        sub.add_argument(
+            "--ridge",
+            type=float,
+            default=DEFAULT_RIDGE,
+            help="shrinkage strength, 0 to disable (%(default)s by default)",
+        )
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return
     try:
-        _run(**vars(parser.parse_args(argv)))
+        _run(**vars(args))
     except (ValueError, OSError, BadZipFile) as error:
         parser.error(str(error))
 
